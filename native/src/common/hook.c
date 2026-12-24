@@ -172,6 +172,7 @@ static int exists(const char *path)
 #define O_TRUNC 0x0200 /* QNX <fcntl.h> */
 #endif
 #define CLOCK_WALL 0       /* CLOCK_REALTIME */
+#define FIRST_SET_CLOCK 1388534400L /* 2014 UTC, past QNX's cold-start year (runHMI.block) */
 #define CRASH_WINDOW_S 180 /* a busy mark younger than this at start: the last run died busy */
 #define STRIKES_OFF 3 /* in a row: a reset loop gets there in minutes, quick switch-offs not */
 
@@ -242,7 +243,7 @@ static void history(const char *what, long n)
 
 void mcn_guard_init(void)
 {
-    long busy, age, strikes;
+    long busy, now, strikes;
 
     if (state_read("off")) {
         component_off = 1;
@@ -250,8 +251,8 @@ void mcn_guard_init(void)
         return;
     }
     busy = state_read("busy");
-    age = wall_s() - busy;
-    if (busy && age >= 0 && age < CRASH_WINDOW_S) {
+    now = wall_s();
+    if (busy >= FIRST_SET_CLOCK && now > busy && now - busy < CRASH_WINDOW_S) {
         /* The service died while the mod was working and the unit came straight back. */
         strikes = state_read("strikes") + 1;
         state_write("strikes", strikes);
@@ -263,6 +264,9 @@ void mcn_guard_init(void)
             component_off = 1;
             mcn_log("off after repeated crashes; GEM Install turns it on again");
         }
+    } else if (state_read("strikes")) {
+        /* A stale mark or an unset clock breaks the sequence of suspected crashes. */
+        state_write("strikes", 0);
     }
     state_write("busy", 0);
 }

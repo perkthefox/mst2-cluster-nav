@@ -10,16 +10,20 @@ if [ ! -e $MCN/mst2-cluster-nav.jar ]; then
   exit 1
 fi
 NEXT="from the next phone connection"
+REGISTERED=no
+if mcn_installed && grep -q "$LIBDIR/" $CPU_CONF; then
+  REGISTERED=yes
+fi
+# Neither a trial nor Enable can restore missing preloads. Preserve the reason until Install.
+case "$1" in
+  enable|trial) [ "$REGISTERED" = yes ] || set -- status ;;
+esac
 case "$1" in
   enable)
-    if grep -q "$LIBDIR/" $CPU_CONF && mcn_installed; then
-      touch $MCN/enabled
-      rm -f $MCN/off-reason $MCN/hmi-busy $MCN/hmi-strikes
-      mcn_history "enabled permanently"
-      echo "ENABLED PERMANENTLY: the mod loads on EVERY boot from now on."
-    else
-      echo "The mod is no longer registered in the stock files ($(cat $MCN/off-reason 2>/dev/null)). Use Install."
-    fi
+    touch $MCN/enabled
+    rm -f $MCN/off-reason $MCN/hmi-busy $MCN/hmi-strikes
+    mcn_history "enabled permanently"
+    echo "ENABLED PERMANENTLY: the mod loads on EVERY boot from now on."
     ;;
   disable)
     rm -f $MCN/enabled $MCN/trial
@@ -74,11 +78,12 @@ case "$1" in
         $c 2>&1
       done
       for f in mode fps keyframe scene display kbps zoom enabled \
-        trial off-reason history history.old hmi-busy hmi-strikes boot-up boot-loops \
+        trial off-reason history history.old hmi-busy hmi-strikes boot-up boot-loops boot-early \
         off-sal off-dm off-ipod \
         strikes-sal strikes-dm strikes-ipod busy-sal busy-dm busy-ipod; do
         [ -e $MCN/$f ] && echo "### $f: $(cat $MCN/$f)"
       done
+      [ ! -s /tsd/var/core/.startup-no ] || echo "### dump number: $(cat /tsd/var/core/.startup-no)"
       echo "### runHMI.sh block: $(mcn_installed && echo yes || echo no)"
       echo "### firmware files against $card/custom/mst2-cluster-nav/firmware.list"
       mcn_check_firmware $card/custom/mst2-cluster-nav/firmware.list 2>&1 &&
@@ -90,7 +95,9 @@ case "$1" in
     ;;
   *) echo "unknown setting $1"; exit 1 ;;
 esac
-if [ -e $MCN/enabled ]; then
+if [ "$REGISTERED" = no ]; then
+  echo "STATE: OFF (missing start-up entries). Use Install / update."
+elif [ -e $MCN/enabled ]; then
   echo "STATE: ENABLED PERMANENTLY (loads on every boot)"
 elif [ -e /dev/shmem/mst2-cluster-nav-trial ] || { [ -e /dev/shmem/mst2-cluster-nav-on ] &&
     [ ! -e $MCN/trial ]; }; then
@@ -101,7 +108,7 @@ elif [ -e $MCN/trial ]; then
 else
   echo "STATE: OFF (not loaded at boot). 'Arm another trial boot' or 'ENABLE PERMANENTLY'."
 fi
-echo "HMI $(mcn_hmi_version); registered: $(mcn_installed && echo yes || echo no)"
+echo "HMI $(mcn_hmi_version); registered: $REGISTERED"
 [ -e $MCN/off-reason ] && echo "turned itself off: $(cat $MCN/off-reason)"
 for c in sal dm ipod; do
   [ -e $MCN/off-$c ] && echo "$c hooks off after repeated crashes (Install turns them on again)"

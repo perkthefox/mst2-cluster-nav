@@ -297,17 +297,28 @@ int main(void)
     mcn_busy(0);
     CHECK(value(busy) == 0);
 
-    /* A start finding a fresh busy mark counts a strike; an old mark (normal switch-off) not. */
-    put(busy, "900\n");
+    /* Cold starts can look a second apart in 2013. Neither they nor stale, repeated
+     * or backwards clocks can turn two earlier suspicions into a permanent switch-off. */
+    put(strikes, "2\n");
+    now_s = 1356998401;
+    put(busy, "1356998400\n");
     mcn_guard_init();
     CHECK(value(strikes) == 0 && value(busy) == 0 && mcn_active());
-    put(busy, "1090\n");
+    now_s = 1796000000;
+    const char *ignored[] = { "1795999820\n", "1796000000\n", "1796000001\n" };
+    for (unsigned i = 0; i < sizeof(ignored) / sizeof(ignored[0]); ++i) {
+        put(strikes, "2\n");
+        put(busy, ignored[i]);
+        mcn_guard_init();
+        CHECK(value(strikes) == 0 && value(busy) == 0 && mcn_active());
+    }
+    put(busy, "1795999990\n");
     mcn_guard_init();
     CHECK(value(strikes) == 1 && value(off) == -1 && mcn_active());
-    put(busy, "1095\n");
+    put(busy, "1795999995\n");
     mcn_guard_init(); /* two quick switch-offs while busy in a row are not enough */
     CHECK(value(strikes) == 2 && value(off) == -1 && mcn_active());
-    put(busy, "1098\n");
+    put(busy, "1795999998\n");
     mcn_guard_init(); /* the third in a row: this service's hooks off until Install */
     CHECK(value(strikes) == 3 && value(off) == 1 && !mcn_active());
     CHECK(find(MCN_DIR "/history") >= 0); /* and the reason survives the reset */

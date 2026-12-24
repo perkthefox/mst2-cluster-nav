@@ -2,6 +2,15 @@
 
 **English** · [Русский](#русский)
 
+## 1.1.2
+
+- Fixed a false boot-loop diagnosis after short wakes. On cold starts the clock can repeatedly
+  show 1 January 2013. Once the first 20 seconds have passed, the breaker now needs a new dump
+  when it cannot measure the interval between boots. With a working clock the interval must be
+  under two minutes. HMI and native crash counters also discard stale or undated strikes.
+- If the breaker removed the libraries, Status points to Install / update. Trying Enable or
+  Trial preserves the recorded reason.
+
 ## 1.1.1
 
 **1.1.0 was withdrawn:** right after Install one head unit went into a reset loop that never
@@ -129,6 +138,16 @@ the unit's firmware; reports from cars are welcome (GEM → Save diagnostics).
 ---
 
 ## Русский
+
+## 1.1.2
+
+- Исправлено ложное отключение после коротких пробуждений. При холодном запуске часы могут
+  каждый раз показывать 1 января 2013 года. Если интервал между загрузками неизвестен, после
+  первых 20 секунд защита учитывает только новый аварийный дамп. При исправных часах интервал
+  должен быть меньше двух минут. Счётчики HMI и нативных компонентов тоже сбрасываются, если
+  время сбоя устарело или его нельзя определить.
+- Если защита убрала библиотеки из автозагрузки, Status подсказывает выбрать Install / update.
+  Кнопки Enable и Trial в этом состоянии сохраняют записанную причину отключения.
 
 ## 1.1.1
 

@@ -10,7 +10,7 @@ MCN_OFF=
 MCN_H=$MCN/history
 MCN_NOW=$(/bin/date -t)
 case "$MCN_NOW" in
-  ''|*[!0-9]*) MCN_NOW= ;;
+  ''|*[!0-9]*) MCN_NOW=0 ;;
 esac
 # Our libraries leave cpu.conf: the one way out of a crash in them, which resets the whole unit
 # (DisplayManager and SAL are "restart global"), whatever the mod's state, since cpu.conf preloads
@@ -34,7 +34,7 @@ s#:/tsd/[a-z]*/mst2-cluster-nav/[^: ]*##g'
     MCN_R="$1: could not be removed from cpu.conf"
   else
     MCN_R="$1: removed from cpu.conf"
-    /bin/rm -f $MCN/boot-up $MCN/boot-loops
+    /bin/rm -f $MCN/boot-up $MCN/boot-loops $MCN/boot-early
   fi
   echo "$MCN_R" > $MCN/off-reason
   echo "$(/bin/date -t) hmi: $MCN_R, off" >> $MCN_H
@@ -44,43 +44,65 @@ s#:/tsd/[a-z]*/mst2-cluster-nav/[^: ]*##g'
 mcn_preloaded() {
   /usr/bin/grep -q '/tsd/[a-z]*/mst2-cluster-nav/' $MCN_CPU
 }
-# Boot-loop breaker, first so that it runs even if the unit goes down a moment later. Each boot
-# (not an HMI restart within one: the RAM mark) while cpu.conf preloads us leaves boot-up; the
-# watcher below removes it once this boot has stayed up MCN_UP_S, counted by sleep, not by the
-# clock. Found at a boot, the last one did not stay up: the fourth such boot in a row takes our
-# libraries out of cpu.conf. A last start more than MCN_LOOP_S ago by the clock (boot-up holds
-# its time) was a normal short drive, not a loop: the count starts again.
+# QNX can show 2013-01-01 on every cold start. A repeated or backwards clock cannot
+# date a previous boot. The first possible year after the default is 2014 (UTC).
+mcn_age() {
+  MCN_AGE=-1
+  case "$1" in
+    ''|0*|*[!0-9]*|???????????*) return ;;
+  esac
+  if [ "$1" -ge 1388534400 ] && [ "$MCN_NOW" -gt "$1" ]; then
+    MCN_AGE=$((MCN_NOW - $1))
+  fi
+}
+# The first 20 s cover early loader failures even without a clock or a dump. After
+# that, require a measured quick restart or a new stock dump (precoredump writes
+# .startup-no). Keep watching for the SD kill switch for the full two minutes.
+MCN_EARLY_S=20
 MCN_UP_S=120
-MCN_LOOP_S=600
 MCN_UNLOAD=
 MCN_BOOT=
+MCN_DUMP=
 if [ ! -e /dev/shmem/mst2-cluster-nav-booted ] && mcn_preloaded; then
   MCN_BOOT=1
   /usr/bin/touch /dev/shmem/mst2-cluster-nav-booted
+  MCN_CORE=0
+  [ -s /tsd/var/core/.startup-no ] && read MCN_CORE < /tsd/var/core/.startup-no
+  case "$MCN_CORE" in
+    ''|*[!0-9]*) MCN_CORE=0 ;;
+  esac
+  MCN_CAUSE=
   if [ -e $MCN/boot-up ]; then
     MCN_T=
-    read MCN_T < $MCN/boot-up
-    case "$MCN_T" in
-      ''|*[!0-9]*) MCN_T= ;;
+    MCN_LAST=
+    read MCN_T MCN_LAST < $MCN/boot-up
+    mcn_age "$MCN_T"
+    case "$MCN_LAST" in
+      ''|*[!0-9]*) ;;
+      *) [ "$MCN_CORE" -gt "$MCN_LAST" ] && MCN_DUMP="dump $MCN_CORE" ;;
     esac
-    if [ -n "$MCN_T" -a -n "$MCN_NOW" ] && [ $((MCN_NOW - MCN_T)) -ge $MCN_LOOP_S ]; then
-      /bin/rm -f $MCN/boot-loops
-    else
-      MCN_N=0
-      [ -e $MCN/boot-loops ] && read MCN_N < $MCN/boot-loops
-      case "$MCN_N" in
-        ''|*[!0-9]*) MCN_N=0 ;;
-      esac
-      MCN_N=$((MCN_N + 1))
-      echo $MCN_N > $MCN/boot-loops
-      echo "$MCN_NOW hmi: boot $MCN_N in a row after one that did not stay up $MCN_UP_S s" >> $MCN_H
-      [ $MCN_N -ge 3 ] && MCN_UNLOAD="the unit restarted 4 times in a row within $MCN_UP_S s"
+    if [ "$MCN_AGE" -lt 0 ]; then
+      MCN_CAUSE=$MCN_DUMP
+      [ -n "$MCN_CAUSE" ] || [ ! -e $MCN/boot-early ] || MCN_CAUSE="before ${MCN_EARLY_S}s"
+    elif [ "$MCN_AGE" -lt $MCN_UP_S ]; then
+      MCN_CAUSE="${MCN_AGE}s apart"
     fi
+  fi
+  if [ -n "$MCN_CAUSE" ]; then
+    MCN_N=0
+    [ -e $MCN/boot-loops ] && read MCN_N < $MCN/boot-loops
+    case "$MCN_N" in
+      ''|*[!0-9]*) MCN_N=0 ;;
+    esac
+    MCN_N=$((MCN_N + 1))
+    echo $MCN_N > $MCN/boot-loops
+    echo "$MCN_NOW hmi: restart $MCN_N ($MCN_CAUSE)" >> $MCN_H
+    [ $MCN_N -ge 3 ] && MCN_UNLOAD="3 consecutive failed boots"
   else
     /bin/rm -f $MCN/boot-loops
   fi
-  echo "$MCN_NOW" > $MCN/boot-up
-  # On disk now: a reset that skips the stock shutdown (kernel fault, hang) must not lose the count.
+  echo "$MCN_NOW $MCN_CORE" > $MCN/boot-up
+  /usr/bin/touch $MCN/boot-early
   /bin/sync
 fi
 # awk reads stdin only: the unit's GNU Awk 3.1.5 crashes on a file it cannot open, and a crashed
@@ -138,8 +160,12 @@ if [ -n "$MCN_BOOT" -a -z "$MCN_UNLOAD" ] && mcn_preloaded; then
       done
       /usr/bin/sleep 2
       MCN_I=$((MCN_I + 2))
+      if [ $MCN_I -eq $MCN_EARLY_S ]; then
+        /bin/rm -f $MCN/boot-early
+        /bin/sync
+      fi
     done
-    /bin/rm -f $MCN/boot-up $MCN/boot-loops
+    /bin/rm -f $MCN/boot-up $MCN/boot-loops $MCN/boot-early
   ) < /dev/null > /dev/null 2>&1 &
 fi
 # HMI crash mark: made below when the mod goes into this HMI start, removed by the bundle once it
@@ -152,11 +178,8 @@ fi
 if [ -e $MCN/hmi-busy ]; then
   MCN_T=
   read MCN_T < $MCN/hmi-busy
-  case "$MCN_T" in
-    *[!0-9]*) MCN_T= ;;
-  esac
-  if [ -z "$MCN_OFF" -a -n "$MCN_T" -a -n "$MCN_NOW" ] && [ $((MCN_NOW - MCN_T)) -ge 0 ] &&
-      [ $((MCN_NOW - MCN_T)) -lt 180 ]; then
+  mcn_age "$MCN_T"
+  if [ -z "$MCN_OFF" ] && [ $MCN_AGE -gt 0 ] && [ $MCN_AGE -lt 180 ]; then
     MCN_N=0
     [ -e $MCN/hmi-strikes ] && read MCN_N < $MCN/hmi-strikes
     case "$MCN_N" in
@@ -164,13 +187,14 @@ if [ -e $MCN/hmi-busy ]; then
     esac
     MCN_N=$((MCN_N + 1))
     echo $MCN_N > $MCN/hmi-strikes
-    MCN_A=$((MCN_NOW - MCN_T))
-    echo "$MCN_NOW hmi: start $MCN_N in a row $MCN_A s after one that did not settle" >> $MCN_H
+    echo "$MCN_NOW hmi: start $MCN_N in a row $MCN_AGE s after one that did not settle" >> $MCN_H
     if [ $MCN_N -ge 3 ]; then
       MCN_OFF="the HMI did not settle 3 times in a row"
       /bin/rm -f $MCN/enabled $MCN/trial
       echo "$MCN_NOW hmi: $MCN_OFF: off" >> $MCN_H
     fi
+  else
+    /bin/rm -f $MCN/hmi-strikes
   fi
   /bin/rm -f $MCN/hmi-busy
 else

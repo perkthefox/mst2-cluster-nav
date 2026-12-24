@@ -38,7 +38,7 @@ bad() {
 map() {
     sed -e "
         s#/tsd/etc/persistence/esd/scripts#$W/scripts#g
-        s#/tsd/var/mst2-cluster-nav#$W/var#g; s#/dev/shmem#$W/shm#g
+        s#/tsd/var/core#$W/core#g; s#/tsd/var/mst2-cluster-nav#$W/var#g; s#/dev/shmem#$W/shm#g
         s#/media/mp00?#$W/media/mp00?#g; s#/tsd/etc/system/cpu.conf#$W/cpu.conf#g
         s#/tsd/hmi/runHMI.sh#$W/runHMI.sh#g; s#/tsd/\[a-z\]\*/mst2-cluster-nav#$W/lib#g
         s#/tsd/lib/mst2-cluster-nav#$W/lib#g; s#/tsd/hmi/HMI/jar#$W/jar#g
@@ -51,17 +51,24 @@ mount_stub() {
     [ "$MOUNT_OK" = y ]
 }
 # The guard's watcher sleeps. UP=y: this boot stays up (the watcher runs its course); UP=n: the
-# unit goes down at its first sleep. KILL_LATER=<dir>: a kill-switch card is mounted then.
+# unit goes down at its first sleep. A number stops it after that many seconds.
+# KILL_LATER=<dir>: a kill-switch card is mounted then.
 sleep_stub() {
-    [ -z "$KILL_LATER" ] || touch "$KILL_LATER/mst2-cluster-nav-disable"
-    [ "$UP" = y ] || exit 0
+    if [ -n "$KILL_LATER" ] && [ "$((MCN_I + 2))" -eq "$KILL_AT" ]; then
+        touch "$KILL_LATER/mst2-cluster-nav-disable"
+    fi
+    case "$UP" in
+        y) ;;
+        n) exit 0 ;;
+        *) [ "$MCN_I" -lt "$UP" ] || exit 0 ;;
+    esac
 }
 
 # guard <runHMI.sh> <setup> <expect loaded y|n> <expect reason> <name>
 guard() {
     W="$T/w"
     rm -rf "$W"
-    mkdir -p "$W/var" "$W/shm" "$W/media/mp000" "$W/lib" "$W/jar"
+    mkdir -p "$W/core" "$W/var" "$W/shm" "$W/media/mp000" "$W/lib" "$W/jar"
     echo x > "$W/var/mst2-cluster-nav.jar"
     elf "$W/lib/libmcn_sal.so" sal
     printf '%s\n' 'service iMX6.SAL' "   envar LD_PRELOAD /lib/a.so:$W/lib/libmcn_sal.so" \
@@ -69,32 +76,36 @@ guard() {
     elf "$W/lib/libmcn_dm.so" dm
     cp "$1" "$W/runHMI.sh"
     MOUNT_OK=n
-    TNOW=100000
+    TNOW=1796000000
     UP=y
     KILL_LATER=
+    KILL_AT=2
     cd "$W"
     eval "$2"
     cd "$HERE"
     sed -n '/^# >>> mst2-cluster-nav/,/^# <<< mst2-cluster-nav/p' "$W/runHMI.sh" | map > "$W/block.sh"
+    run_guard "$3" "$4" "$5"
+}
+run_guard() {
     # As in runHMI.sh: not under set -e, and no failure may end it.
     (set +eu; BOOTCLASSPATH=stock; . "$W/block.sh" > /dev/null 2>&1; echo "$BOOTCLASSPATH" > "$W/bcp"
      wait)
     loaded=n
     [ "$(cat "$W/bcp")" != stock ] && loaded=y
     reason="$(cat "$W/var/off-reason" 2>/dev/null || true)"
-    if [ "$loaded" != "$3" ] || [ "$reason" != "$4" ]; then
-        bad "guard FAILED ($5): loaded=$loaded reason=$reason"
+    if [ "$loaded" != "$1" ] || [ "$reason" != "$2" ]; then
+        bad "guard FAILED ($3): loaded=$loaded reason=$reason"
     fi
 }
 guard "$T/mod.sh" 'touch var/enabled' y '' 'enabled, the block inside runHMI.sh'
-[ "$(cat "$W/var/hmi-busy")" = 100000 ] || bad "guard FAILED: no HMI crash mark"
+[ "$(cat "$W/var/hmi-busy")" = 1796000000 ] || bad "guard FAILED: no HMI crash mark"
 guard "$T/mod.sh" 'touch var/trial' y '' 'trial boot'
 guard "$T/mod.sh" 'touch var/trial shm/mst2-cluster-nav-armed' n '' 'trial armed on this boot'
 guard "$T/mod.sh" 'touch var/enabled media/mp000/mst2-cluster-nav-disable' n \
     "kill switch on $T/w/media/mp000: could not be removed from cpu.conf" 'kill switch, read-only'
 guard "$T/mod.sh" 'touch var/enabled media/mp000/mst2-cluster-nav-disable; MOUNT_OK=y' n \
     "kill switch on $T/w/media/mp000: removed from cpu.conf" 'kill switch'
-guard "$T/mod.sh" 'touch var/enabled shm/mst2-cluster-nav-on; echo 99990 > var/hmi-busy' n \
+guard "$T/mod.sh" 'touch var/enabled shm/mst2-cluster-nav-on; echo 1795999990 > var/hmi-busy' n \
     'the HMI restarted before the mod settled' 'HMI restart before settling'
 [ ! -e "$W/var/hmi-strikes" ] && [ ! -e "$W/var/hmi-busy" ] || bad "guard FAILED: restart counted twice"
 guard "$T/navignore.sh" 'touch var/enabled jar/NavActiveIgnore.jar' n \
@@ -106,25 +117,25 @@ guard "$T/navignore-comment.sh" 'touch var/enabled jar/NavActiveIgnore.jar' y ''
 # HMI crash mark: a young one counts, three in a row turn the mod off; an old one (switched off
 # before settling) or a damaged one does not; a settled start (no mark) clears the count. Every
 # count and the switch-off reach the history that survives the reset.
-guard "$T/mod.sh" 'touch var/enabled; echo 99950 > var/hmi-busy' y '' 'first unsettled start'
+guard "$T/mod.sh" 'touch var/enabled; echo 1795999950 > var/hmi-busy' y '' 'first unsettled start'
 [ "$(cat "$W/var/hmi-strikes")" = 1 ] || bad "guard FAILED: no strike"
-grep -q '^100000 hmi: start 1 in a row 50 s after one that did not settle$' "$W/var/history" ||
+grep -q '^1796000000 hmi: start 1 in a row 50 s after one that did not settle$' "$W/var/history" ||
     bad "guard FAILED: strike not in the history"
-guard "$T/mod.sh" 'touch var/enabled; echo 99950 > var/hmi-busy; echo 1 > var/hmi-strikes' y '' \
+guard "$T/mod.sh" 'touch var/enabled; echo 1795999950 > var/hmi-busy; echo 1 > var/hmi-strikes' y '' \
     'second unsettled start'
 [ "$(cat "$W/var/hmi-strikes")" = 2 ] && [ -e "$W/var/enabled" ] || bad "guard FAILED: off at 2"
-guard "$T/mod.sh" 'touch var/enabled; echo 99950 > var/hmi-busy; echo 2 > var/hmi-strikes' n \
+guard "$T/mod.sh" 'touch var/enabled; echo 1795999950 > var/hmi-busy; echo 2 > var/hmi-strikes' n \
     'the HMI did not settle 3 times in a row' 'third unsettled start'
 [ ! -e "$W/var/enabled" ] && [ ! -e "$W/var/hmi-busy" ] || bad "guard FAILED: still enabled"
-grep -q '^100000 hmi: the HMI did not settle 3 times in a row: off$' "$W/var/history" ||
+grep -q '^1796000000 hmi: the HMI did not settle 3 times in a row: off$' "$W/var/history" ||
     bad "guard FAILED: switch-off not in the history"
 guard "$T/mod.sh" 'touch var/enabled; awk "BEGIN { for (i = 0; i < 61; i++) print i }" > var/history' \
     y '' 'long history'
 [ "$(wc -l < "$W/var/history.old")" -eq 61 ] && [ ! -e "$W/var/history" ] ||
     bad "guard FAILED: history not rotated"
-guard "$T/mod.sh" 'touch var/enabled; echo 1000 > var/hmi-busy; echo 1 > var/hmi-strikes' y '' \
+guard "$T/mod.sh" 'touch var/enabled; echo 1795999800 > var/hmi-busy; echo 1 > var/hmi-strikes' y '' \
     'switched off before settling, long ago'
-[ "$(cat "$W/var/hmi-strikes")" = 1 ] || bad "guard FAILED: old mark counted"
+[ ! -e "$W/var/hmi-strikes" ] || bad "guard FAILED: stale strike kept"
 guard "$T/mod.sh" 'touch var/enabled; echo x9 > var/hmi-busy; echo 1 > var/hmi-strikes' y '' \
     'damaged mark'
 guard "$T/mod.sh" 'touch var/enabled; echo 1 > var/hmi-strikes' y '' 'settled last time'
@@ -144,46 +155,94 @@ printf '%s\n' 'service iMX6.SAL' '   envar LD_PRELOAD /lib/a.so' 'service iMX6.D
 [ "$(ls -l "$W/cpu.conf" | cut -c1-10)" = -rw-r----- ] || bad "guard FAILED: cpu.conf mode lost"
 [ ! -e "$W/cpu.conf.mcn" ] || bad "guard FAILED: temporary file left"
 
-# Boot-loop breaker, whatever the mod's state while cpu.conf preloads us: a boot that stays up
-# clears its mark, one that goes down leaves it; the fourth boot in a row after one that did not
-# stay up takes the libraries out. An old mark (a normal short drive), an HMI restart within one
-# boot, or a cpu.conf without us does not count. A kill-switch card mounted after the start is
-# seen by the watcher.
+# A set clock distinguishes rapid restarts from gaps of two minutes or more.
+# During a cold start, only an early interruption or a fresh dump counts.
 STRIPPED="$(printf '%s\n' 'service iMX6.SAL' '   envar LD_PRELOAD /lib/a.so' 'service iMX6.DispMg')"
 guard "$T/mod.sh" '' n '' 'boot that stays up, mod off'
 [ ! -e "$W/var/boot-up" ] && grep -q libmcn_dm "$W/cpu.conf" || bad "guard FAILED: boot-up kept"
 guard "$T/mod.sh" 'UP=n' n '' 'boot that goes down'
-[ "$(cat "$W/var/boot-up" 2>/dev/null)" = 100000 ] || bad "guard FAILED: no boot-up mark"
-guard "$T/mod.sh" 'UP=n; echo 99970 > var/boot-up' n '' 'second short boot'
+[ "$(cat "$W/var/boot-up" 2>/dev/null)" = "1796000000 0" ] && [ -f "$W/var/boot-early" ] ||
+    bad "guard FAILED: no boot-up mark"
+guard "$T/mod.sh" 'UP=n; echo 1795999970 > var/boot-up' n '' 'second short boot'
 [ "$(cat "$W/var/boot-loops" 2>/dev/null)" = 1 ] &&
-    grep -q '^100000 hmi: boot 1 in a row after one that did not stay up 120 s$' "$W/var/history" ||
+    grep -q '^1796000000 hmi: restart 1 (30s apart)$' "$W/var/history" ||
     bad "guard FAILED: short boot not counted"
-guard "$T/mod.sh" 'UP=n; touch var/enabled; echo 99970 > var/boot-up; echo 1 > var/boot-loops' y \
+guard "$T/mod.sh" 'UP=n; touch var/enabled; echo 1795999970 > var/boot-up; echo 1 > var/boot-loops' y \
     '' 'third short boot, mod on'
 [ "$(cat "$W/var/boot-loops")" = 2 ] || bad "guard FAILED: third short boot"
-guard "$T/mod.sh" 'UP=n; touch var/enabled; echo 99970 > var/boot-up; echo 2 > var/boot-loops' n \
-    'the unit restarted 4 times in a row within 120 s: could not be removed from cpu.conf' \
+guard "$T/mod.sh" 'UP=n; touch var/enabled; echo 1795999970 > var/boot-up; echo 2 > var/boot-loops' n \
+    '3 consecutive failed boots: could not be removed from cpu.conf' \
     'fourth short boot, read-only'
-guard "$T/mod.sh" 'UP=n; echo 99970 > var/boot-up; echo 2 > var/boot-loops; MOUNT_OK=y' n \
-    'the unit restarted 4 times in a row within 120 s: removed from cpu.conf' 'fourth short boot'
+guard "$T/mod.sh" 'UP=n; echo 1795999970 > var/boot-up; echo 2 > var/boot-loops; MOUNT_OK=y' n \
+    '3 consecutive failed boots: removed from cpu.conf' 'fourth short boot'
 [ "$(cat "$W/cpu.conf")" = "$STRIPPED" ] && [ ! -e "$W/var/boot-up" ] &&
     [ ! -e "$W/var/boot-loops" ] && [ -e "$W/shm/mst2-cluster-nav-off" ] ||
     bad "guard FAILED: loop not broken"
-grep -q '^100000 hmi: the unit restarted 4 times in a row within 120 s: removed from cpu.conf, off$' \
+grep -q '^1796000000 hmi: 3 consecutive failed boots: removed from cpu.conf, off$' \
     "$W/var/history" || bad "guard FAILED: loop break not in the history"
-guard "$T/mod.sh" 'UP=n; echo x > var/boot-up; echo 2 > var/boot-loops; MOUNT_OK=y' n \
-    'the unit restarted 4 times in a row within 120 s: removed from cpu.conf' 'unknown clock'
-guard "$T/mod.sh" 'UP=n; echo 1000 > var/boot-up; echo 2 > var/boot-loops; MOUNT_OK=y' n '' \
+# Replay the field sequence, keeping /tsd/var and cpu.conf but losing RAM at each boot.
+# The HMI never gets to its minute, nor the watcher to two minutes.
+guard "$T/mod.sh" 'TNOW=1356998400; UP=30; MOUNT_OK=y; touch var/enabled
+    echo 1356998400 > var/boot-up; echo 2 > var/boot-loops
+    echo 1356998400 > var/hmi-busy; echo 2 > var/hmi-strikes' y '' 'cold boot, legacy state'
+for TNOW in 1356998400 1356998401 1356998400 1356998400 1796000000 1356998400; do
+    rm -f "$W/shm/"*
+    run_guard y '' 'short wake with unset or backwards clock'
+    [ -f "$W/var/boot-up" ] && [ ! -e "$W/var/boot-early" ] && [ ! -e "$W/var/boot-loops" ] &&
+        [ ! -e "$W/var/hmi-strikes" ] && [ -f "$W/var/enabled" ] && grep -q libmcn_dm "$W/cpu.conf" ||
+        bad "guard FAILED: counted a normal short wake"
+done
+# A dump is recorded once per affected boot by the stock precoredump script.
+for core in 1 2 3; do
+    rm -f "$W/shm/"*
+    echo "$core" > "$W/core/.startup-no"
+    if [ "$core" -lt 3 ]; then
+        run_guard y '' 'new dump on a cold boot'
+        [ "$(cat "$W/var/boot-loops")" = "$core" ] || bad "guard FAILED: missed dump"
+    else
+        run_guard n '3 consecutive failed boots: removed from cpu.conf' 'third dump'
+    fi
+done
+grep -q 'restart 3 (dump 3)' "$W/var/history" && [ "$(cat "$W/cpu.conf")" = "$STRIPPED" ] ||
+    bad "guard FAILED: unbroken cold crash loop"
+guard "$T/mod.sh" 'TNOW=1356998400; UP=20; echo "1356998400 7" > var/boot-up
+    echo 7 > core/.startup-no; echo 2 > var/boot-loops' n '' 'old dump, no crash'
+[ ! -e "$W/var/boot-loops" ] && [ ! -e "$W/var/boot-early" ] || bad "guard FAILED: old dump"
+guard "$T/mod.sh" 'TNOW=1356998400; UP=18; MOUNT_OK=y' n '' 'cold boot, mod off'
+for count in 1 2 3; do
+    rm -f "$W/shm/"*
+    if [ "$count" -lt 3 ]; then
+        run_guard n '' 'early reset without dump or clock'
+        [ "$(cat "$W/var/boot-loops")" = "$count" ] || bad "guard FAILED: missed early reset"
+    else
+        run_guard n '3 consecutive failed boots: removed from cpu.conf' 'third early reset'
+    fi
+done
+[ ! -e "$W/var/boot-early" ] && [ "$(cat "$W/cpu.conf")" = "$STRIPPED" ] ||
+    bad "guard FAILED: early reset loop"
+guard "$T/mod.sh" 'UP=n; echo x > var/boot-up; echo 2 > var/boot-loops' n '' 'bad legacy time'
+[ ! -e "$W/var/boot-loops" ] || bad "guard FAILED: legacy clock counted"
+for TN in 1796000000 1795999999 '' bad; do
+    guard "$T/mod.sh" 'TNOW=$TN; UP=n; touch var/enabled; echo "1796000000 1" > var/boot-up
+        echo 1796000000 > var/hmi-busy; echo 2 > var/hmi-strikes; echo 2 > var/boot-loops' \
+        y '' 'unchanged, backwards or unavailable clock'
+    [ ! -e "$W/var/boot-loops" ] && [ ! -e "$W/var/hmi-strikes" ] ||
+        bad "guard FAILED: undated marks counted"
+done
+guard "$T/mod.sh" 'UP=n; touch var/boot-early; echo 1795999880 > var/boot-up
+    echo 2 > var/boot-loops' n '' 'two minutes between boots'
+[ ! -e "$W/var/boot-loops" ] || bad "guard FAILED: two-minute interval counted"
+guard "$T/mod.sh" 'UP=n; echo 1795999700 > var/boot-up; echo 2 > var/boot-loops; MOUNT_OK=y' n '' \
     'last start long ago'
 [ ! -e "$W/var/boot-loops" ] && grep -q libmcn_dm "$W/cpu.conf" || bad "guard FAILED: old mark counted"
 guard "$T/mod.sh" \
-    'UP=n; touch shm/mst2-cluster-nav-booted; echo 99970 > var/boot-up; echo 2 > var/boot-loops' \
+    'UP=n; touch shm/mst2-cluster-nav-booted; echo 1795999970 > var/boot-up; echo 2 > var/boot-loops' \
     n '' 'HMI restart within one boot'
-[ "$(cat "$W/var/boot-loops")" = 2 ] && [ "$(cat "$W/var/boot-up")" = 99970 ] ||
+[ "$(cat "$W/var/boot-loops")" = 2 ] && [ "$(cat "$W/var/boot-up")" = 1795999970 ] ||
     bad "guard FAILED: HMI restart counted as a boot"
 guard "$T/mod.sh" "UP=n; printf '%s\\n' 'service iMX6.SAL' > cpu.conf" n '' 'not preloaded'
 [ ! -e "$W/var/boot-up" ] || bad "guard FAILED: counted without preload"
-guard "$T/mod.sh" 'KILL_LATER=$W/media/mp000; MOUNT_OK=y' n \
+guard "$T/mod.sh" 'KILL_LATER=$W/media/mp000; KILL_AT=118; MOUNT_OK=y' n \
     "kill switch on $T/w/media/mp000: removed from cpu.conf" 'kill-switch card mounted later'
 [ "$(cat "$W/cpu.conf")" = "$STRIPPED" ] || bad "guard FAILED: late kill switch left cpu.conf"
 guard "$T/mod.sh" "touch media/mp000/mst2-cluster-nav-disable; MOUNT_OK=y; printf '%s\\n' 'service iMX6.SAL' > cpu.conf; cp cpu.conf cpu.before" \
@@ -273,10 +332,12 @@ printf 123456789 > "$T/crc"
 
 unit
 mkdir -p "$W/var"
+touch "$W/var/boot-early"
 echo 2 > "$W/var/boot-loops"
-echo 99970 > "$W/var/boot-up"
+echo 1795999970 > "$W/var/boot-up"
 [ "$(gem mcn_install.sh)" = ok ] || bad "install FAILED: $(cat "$W/out")"
-[ ! -e "$W/var/boot-loops" ] && [ ! -e "$W/var/boot-up" ] || bad "install FAILED: boot-loop count kept"
+[ ! -e "$W/var/boot-loops" ] && [ ! -e "$W/var/boot-up" ] && [ ! -e "$W/var/boot-early" ] ||
+    bad "install FAILED: boot-loop count kept"
 grep -q '^# >>> mst2-cluster-nav' "$W/runHMI.sh" && [ -e "$W/var/trial" ] &&
     grep -q '^Bundle.Startup.Lateload = 61,62,75,58$' "$W/bundles.properties" &&
     grep -q "^   envar LD_PRELOAD /lib/libmmappriofix.so.1:$W/lib/libmcn_dm.so\$" "$W/cpu.conf" &&
@@ -455,6 +516,20 @@ echo 'the HMI did not settle 3 times in a row' > "$W/var/off-reason"
     bad "trial FAILED: old reason kept"
 grep -q 'gem: installed mst2-cluster-nav test$' "$W/var/history" &&
     grep -q 'gem: trial boot armed$' "$W/var/history" || bad "trial FAILED: history"
+
+# After the breaker, the HMI block remains. Only Install can put back the preloads.
+rm -f "$W/var/trial"
+cp "$T/stock.conf" "$W/cpu.conf"
+echo '3 consecutive failed boots: removed from cpu.conf' > "$W/var/off-reason"
+for action in status trial enable; do
+    [ "$(gem mcn_set_${action}.sh)" = ok ] && grep -q 'Use Install / update' "$W/out" &&
+        grep -q 'registered: no' "$W/out" && grep -q 'removed from cpu.conf' "$W/out" &&
+        [ ! -e "$W/var/trial" ] && [ ! -e "$W/var/enabled" ] ||
+        bad "guard FAILED: $action after unpreload"
+done
+[ "$(gem mcn_install.sh)" = ok ] && [ "$(gem mcn_set_enable.sh)" = ok ] &&
+    grep -q 'registered: yes' "$W/out" && [ -f "$W/var/enabled" ] ||
+    bad "guard FAILED: permanent enable after reinstall"
 
 # GEM runs a script by its path alone (no arguments, as in every Toolbox screen): each menu
 # entry names one packaged script, without spaces, and every wrapper script has its entry.

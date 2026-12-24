@@ -36,13 +36,24 @@ that still run while the libraries are loaded do nothing at all unless the mod i
 
 - **Boot-loop breaker** (in `runHMI.sh`, the first thing it does: the HMI service starts 0.15 s
   after DisplayManager, mQbEMU `iMX6.DispMg.start` 0.048 s, `iMX6.J9/HMI.start` 0.193 s). While
-  `cpu.conf` preloads us, each boot leaves `boot-up` on `/tsd/var`, and a background job removes it
-  once the boot has stayed up 2 minutes, counted with `sleep`. A boot that finds it counts one in
-  `boot-loops`; the fourth such boot in a row takes our libraries out of `cpu.conf`. The clock
-  cannot tell a reset loop from a short drive: on mQbEMU `date -t` reads 1356998400 (2013-01-01)
-  on every boot this early. It is only used the other way: a last start more than 10 minutes
-  ago by a set clock starts the count again. An HMI restart within one boot (RAM mark) is no
-  boot.
+  `cpu.conf` preloads us, the first HMI start per boot writes `boot-up` (epoch seconds and the
+  stock dump number) and `boot-early` to the mod directory. A watcher removes `boot-early`
+  after 20 seconds and clears both marks and `boot-loops` after 120 seconds, using `sleep`.
+  An HMI restart within the same boot has a separate RAM marker.
+
+  If `boot-up` survived, the next start checks the elapsed time. With advancing dates from
+  2014 onward, only intervals shorter than 120 seconds count. The unit can start at
+  1356998400 (2013-01-01) even hours apart. With a default, missing, repeated or backwards
+  clock, only a surviving `boot-early` or a higher dump number counts. The stock
+  `/tsd/bin/system/precoredump` writes `/tsd/var/core/.startup-no` when preparing a dump.
+  We read only the number. The old one-field `boot-up` has no baseline for comparison.
+  A boot without a match breaks the sequence. Three consecutive matches take both libraries
+  out of `cpu.conf`, even with the mod off. The history records which evidence counted.
+
+  The 20-second fallback covers early loader resets that leave no dump. With unreliable
+  time, three ordinary wakes shorter than that can still look like a loop, and a hard
+  reset after that point can be missed if it leaves no dump. The SD switch remains active
+  throughout the two-minute window.
 - **Kill switch that unloads.** A mounted card with `mst2-cluster-nav-disable` takes our
   libraries out of `cpu.conf`; Install puts them back. A card in the slot at power-on is mounted
   before `runHMI.sh` starts (mQbEMU: `CardMounter1: ActiveMounted` before the guard's
@@ -109,18 +120,19 @@ that still run while the libraries are loaded do nothing at all unless the mod i
   disabled; the HMI started again on the same boot before the mod settled (one minute,
   `/dev/shmem/mst2-cluster-nav-hmi-ok` from the bundle) → disabled. A unit that resets before
   the mod settled loses those RAM marks, so the guard also leaves `hmi-busy` on `/tsd/var` (the
-  bundle removes it when it settles): found again within 3 minutes at the next HMI start, it
+  bundle removes it when it settles). Found again within 3 minutes on a set, advancing clock, it
   counts a strike, and three strikes in a row disable the mod (a reset loop gets there within
-  minutes; two quick switch-offs in a row do not); a start that finds no mark clears them. The
-  reason goes to `off-reason`, shown by GEM Status (arming a trial clears it). Either way the
+  minutes). A missing, stale or undated mark clears the count. The
+  reason goes to `off-reason`, shown by GEM Status. After unloading, Enable and Trial
+  keep the reason and point to Install / update. Either way the
   boot marks in RAM go too, so the native hooks turn to pass-through within 2 s on this boot, not
   only from the next one.
 - **Crash guard in each native part.** While a hook does risky work (SAL: the phone's cluster
   stream and the Android Auto endpoints; DisplayManager: phone frames to the cluster; `mm-ipod`:
   patching the driver and each identification it builds) it keeps a time mark on `/tsd/var`,
   refreshed every minute and cleared at a clean end; nested work counts, the mark goes with the
-  last. A mark younger than 3 minutes at the next start means the service died at work and the
-  unit came straight back; three such starts in a row turn that service's hooks off until the
+  last. A mark between 1 and 179 seconds old on a set, advancing clock counts as a suspected
+  crash. Other starts clear any earlier strikes. Three consecutive strikes turn that service's hooks off until the
   next Install. An ordinary switch-off, or `mm-ipod` ending because a phone was unplugged before
   identification, leaves no fresh mark.
 - **History.** Every strike and every switch-off, from the guard and from the native parts, and

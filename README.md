@@ -127,7 +127,7 @@ Whatever happens, the unit falls back to stock — never to a black screen.
 | 🧪 **Trial boot** | After every install the mod loads **once**. Only you make it permanent. |
 | 💾 **SD-card kill switch** | A card with an empty file `mst2-cluster-nav-disable` turns every part off within two seconds and, within two minutes of power-on, takes the mod's libraries out of the unit's start-up list — so it works even if the unit keeps restarting. **Install** puts them back. |
 | ✅ **Checked package** | Install verifies every file on the card against the package's manifest and refuses a damaged copy before anything on the unit is touched. |
-| 🔁 **Boot-loop breaker** | Runs first on every boot, whether the mod is on or off: if the unit restarts four times in a row without staying up two minutes, the mod takes its libraries out of the start-up list by itself. |
+| 🔁 **Boot-loop breaker** | Three consecutive suspected boot failures remove the libraries from the start-up list. With an unset clock, a new crash dump or an interruption in the first 20 seconds counts. |
 | 🩺 **Self-repair guard** | Runs before every HMI start; a missing or broken library, an HMI that restarts, a unit that keeps resetting before the mod settled (3 times in a row), or a conflicting patch — and the mod takes itself out, telling you why. |
 | 💥 **Crash guards** | Every native part notices if it took its process down and switches itself off. |
 | 🔍 **Firmware check** | Install compares the 12 firmware files the hooks touch with the build the mod was made for and refuses any other, before anything is changed. Each hook checks its build again at run time and otherwise stays stock. |
@@ -207,6 +207,9 @@ contains vendor files.
 > **ENABLE PERMANENTLY** — otherwise the mod is simply gone after the next reboot. The trial boot
 > is there so you can check that everything works and nothing breaks; if anything is wrong, just
 > reboot and the unit is stock again. Menu → **Status** always shows which state you are in.
+
+If **Status** shows `removed from cpu.conf`, use **Install / update** to restore the start-up
+entries. After updating, check the trial boot and press **ENABLE PERMANENTLY** again.
 
 > [!TIP]
 > Keep the card's `mst2-cluster-nav-backup/` folder — the copies of the three stock files.
